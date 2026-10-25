@@ -1,3 +1,4 @@
+import { estaDevendo } from '../lib/crediario';
 import React, { useEffect, useRef, useState } from 'react';
 import { supabase } from '../lib/supabase';
 import { mensagemDeErro } from '../lib/erro';
@@ -130,7 +131,7 @@ const Credit: React.FC = () => {
     const [loading, setLoading] = useState(!initialCached);
     const [expandedSale, setExpandedSale] = useState<string | null>(null);
     const [editingInstallment, setEditingInstallment] = useState<Installment | null>(null);
-    const [filter, setFilter] = useState<'TODAS' | 'PARCELADAS' | 'AVISTA'>('TODAS');
+    const [filter, setFilter] = useState<'DEVENDO' | 'TODAS' | 'PARCELADAS' | 'AVISTA'>('DEVENDO');
     const [searchTerm, setSearchTerm] = useState('');
     const [renegotiating, setRenegotiating] = useState<SaleWithInstallments | null>(null);
     const [renegotiationForm, setRenegotiationForm] = useState({
@@ -875,6 +876,7 @@ const Credit: React.FC = () => {
     // Filtrar vendas: aba selecionada + busca por nome do cliente (sem acentos)
     const needle = stripAccents(searchTerm.trim().toLowerCase());
     const filteredSales = sales.filter(sale => {
+        if (filter === 'DEVENDO' && !estaDevendo(sale.totalPendente)) return false;
         if (filter === 'PARCELADAS' && sale.forma_pagamento !== 'FIADO') return false;
         if (filter === 'AVISTA' && sale.forma_pagamento === 'FIADO') return false;
         if (needle !== '' && !stripAccents(sale.cliente.nome.toLowerCase()).includes(needle)) return false;
@@ -903,7 +905,16 @@ const Credit: React.FC = () => {
 
             {/* Filtros */}
             <div className="bg-white p-4 rounded-lg shadow-md mb-6">
-                <div className="flex gap-2">
+                <div className="flex flex-wrap gap-2">
+                    <button
+                        onClick={() => setFilter('DEVENDO')}
+                        className={`px-4 py-2 rounded-md font-medium transition-colors ${filter === 'DEVENDO'
+                            ? 'bg-pink-600 text-white'
+                            : 'bg-gray-100 text-gray-700 hover:bg-gray-200'
+                            }`}
+                    >
+                        Devendo ({sales.filter(s => estaDevendo(s.totalPendente)).length})
+                    </button>
                     <button
                         onClick={() => setFilter('TODAS')}
                         className={`px-4 py-2 rounded-md font-medium transition-colors ${filter === 'TODAS'
@@ -960,8 +971,19 @@ const Credit: React.FC = () => {
                     <p className="text-gray-600 text-lg">
                         {needle !== ''
                             ? `Nenhuma venda encontrada para "${searchTerm.trim()}"`
-                            : 'Nenhuma venda encontrada neste filtro'}
+                            : filter === 'DEVENDO'
+                                ? 'Ninguém está devendo'
+                                : 'Nenhuma venda encontrada neste filtro'}
                     </p>
+                    {needle !== '' && filter === 'DEVENDO' && (
+                        <button
+                            type="button"
+                            onClick={() => setFilter('TODAS')}
+                            className="mt-4 px-4 py-2 rounded-md bg-pink-600 text-white font-medium hover:bg-pink-700"
+                        >
+                            Procurar em Todas
+                        </button>
+                    )}
                 </div>
             ) : (
                 <div className="space-y-4">
