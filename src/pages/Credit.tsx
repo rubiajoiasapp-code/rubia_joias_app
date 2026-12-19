@@ -1,4 +1,4 @@
-import { estaDevendo } from '../lib/crediario';
+import { estaDevendo, cobrarDesde } from '../lib/crediario';
 import React, { useEffect, useRef, useState } from 'react';
 import { supabase } from '../lib/supabase';
 import { mensagemDeErro } from '../lib/erro';
@@ -131,7 +131,18 @@ const Credit: React.FC = () => {
     const [loading, setLoading] = useState(!initialCached);
     const [expandedSale, setExpandedSale] = useState<string | null>(null);
     const [editingInstallment, setEditingInstallment] = useState<Installment | null>(null);
-    const [filter, setFilter] = useState<'DEVENDO' | 'TODAS' | 'PARCELADAS' | 'AVISTA'>('DEVENDO');
+    const [filter, setFilter] = useState<'COBRAR' | 'DEVENDO' | 'TODAS' | 'PARCELADAS' | 'AVISTA'>('DEVENDO');
+    // Vendas que a Rubia já cobrou hoje pelo botão do WhatsApp (só neste aparelho; zera no dia seguinte).
+    const chaveCobrados = `cobrados_${todayLocalISO()}`;
+    const [cobradosHoje, setCobradosHoje] = useState<string[]>(() => {
+        try { return JSON.parse(localStorage.getItem(chaveCobrados) || '[]'); } catch { return []; }
+    });
+    const marcarCobrado = (saleId: string) => setCobradosHoje(atual => {
+        if (atual.includes(saleId)) return atual;
+        const novo = [...atual, saleId];
+        try { localStorage.setItem(chaveCobrados, JSON.stringify(novo)); } catch { /* sem espaço: só não lembra */ }
+        return novo;
+    });
     const [searchTerm, setSearchTerm] = useState('');
     const [renegotiating, setRenegotiating] = useState<SaleWithInstallments | null>(null);
     const [renegotiationForm, setRenegotiationForm] = useState({
@@ -528,6 +539,7 @@ const Credit: React.FC = () => {
         // Trava de reentrância + feedback imediato (spinner no botão + toast).
         if (busyRef.current) return;
         busyRef.current = true;
+        if (cobrarDesde(sale.parcelas, todayLocalISO())) marcarCobrado(sale.id);
         setSharingSaleId(sale.id);
         setSharingAction('share');
         const tid = notify.loading('Gerando resumo da venda…');
@@ -810,13 +822,23 @@ const Credit: React.FC = () => {
 
     // Filtrar vendas: aba selecionada + busca por nome do cliente (sem acentos)
     const needle = stripAccents(searchTerm.trim().toLowerCase());
+    const hoje = todayLocalISO();
+    const desdeDe = new Map(sales.map(s => [s.id, cobrarDesde(s.parcelas, hoje)]));
+    const aCobrar = sales.filter(s => desdeDe.get(s.id));
     const filteredSales = sales.filter(sale => {
+        if (filter === 'COBRAR' && !desdeDe.get(sale.id)) return false;
         if (filter === 'DEVENDO' && !estaDevendo(sale.totalPendente)) return false;
         if (filter === 'PARCELADAS' && sale.forma_pagamento !== 'FIADO') return false;
         if (filter === 'AVISTA' && sale.forma_pagamento === 'FIADO') return false;
         if (needle !== '' && !stripAccents(sale.cliente.nome.toLowerCase()).includes(needle)) return false;
         return true;
     });
+    // Cobrar hoje: a mais atrasada primeiro; a já cobrada hoje vai para o fim.
+    if (filter === 'COBRAR') {
+        filteredSales.sort((a, b) =>
+            Number(cobradosHoje.includes(a.id)) - Number(cobradosHoje.includes(b.id))
+            || (desdeDe.get(a.id) ?? '').localeCompare(desdeDe.get(b.id) ?? ''));
+    }
 
     // Helper para determinar se é venda à vista
     const isAVista = (sale: Sale) => sale.forma_pagamento !== 'FIADO';
@@ -841,6 +863,15 @@ const Credit: React.FC = () => {
             {/* Filtros */}
             <div className="bg-white p-4 rounded-lg shadow-md mb-6">
                 <div className="flex flex-wrap gap-2">
+                    <button
+                        onClick={() => setFilter('COBRAR')}
+                        className={`px-4 py-2 rounded-md font-medium transition-colors ${filter === 'COBRAR'
+                            ? 'bg-red-600 text-white'
+                            : 'bg-red-50 text-red-700 hover:bg-red-100'
+                            }`}
+                    >
+                        Cobrar hoje ({aCobrar.length - aCobrar.filter(s => cobradosHoje.includes(s.id)).length})
+                    </button>
                     <button
                         onClick={() => setFilter('DEVENDO')}
                         className={`px-4 py-2 rounded-md font-medium transition-colors ${filter === 'DEVENDO'
@@ -906,6 +937,8 @@ const Credit: React.FC = () => {
                     <p className="text-gray-600 text-lg">
                         {needle !== ''
                             ? `Nenhuma venda encontrada para "${searchTerm.trim()}"`
+                            : filter === 'COBRAR'
+                                ? 'Nada vencido até hoje. Ninguém para cobrar.'
                             : filter === 'DEVENDO'
                                 ? 'Ninguém está devendo'
                                 : 'Nenhuma venda encontrada neste filtro'}
@@ -946,6 +979,18 @@ const Credit: React.FC = () => {
                                                             Parcelado
                                                         </span>
                                                     )}
+                                                    {(() => {
+                                                        const desde = desdeDe.get(sale.id);
+                                                        if (!desde) return null;
+                                                        if (cobradosHoje.includes(sale.id)) return (
+                                                            <span className="text-xs bg-green-100 text-green-700 px-2 py-0.5 rounded font-medium">✓ Cobrada hoje</span>
+                                                        );
+                                                        return (
+                                                            <span className="text-xs bg-red-100 text-red-700 px-2 py-0.5 rounded font-medium">
+                                                                {desde === hoje ? 'Vence hoje' : `Atrasada desde ${formatDate(desde).slice(0, 5)}`}
+                                                            </span>
+                                                        );
+                                                    })()}
                                                 </div>
                                             </div>
                                         </div>

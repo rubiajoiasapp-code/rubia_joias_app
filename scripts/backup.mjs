@@ -8,7 +8,13 @@
  * este script e, hoje, a unica rede de seguranca do sistema.
  *
  * COMO RODAR
- *   SUPABASE_SERVICE_ROLE_KEY=<chave> npm run backup
+ *   npm run backup            (a chave service_role vem do .env.local)
+ * Roda sozinho toda semana pela tarefa do Windows "RubiaBackup" (scripts/backup-rubia.cmd).
+ *
+ * O QUE SAI
+ * backups/backup_<data>.zip, com o .json dentro. O zip so fica depois de conferido: o
+ * script le de volta o json de dentro dele e compara a contagem de cada tabela. Ficam
+ * sempre os 3 backups mais novos; ao entrar um novo e conferido, o mais antigo sai.
  *
  * A chave service_role e obrigatoria e e validada pelo _cliente.mjs. A anon NAO serve:
  * com o RLS ligado ela le menos linhas e nao reclama — o backup sairia pela metade sem
@@ -23,8 +29,9 @@
  * delas e o backup-imagens/. Perder foto e chato, perder o crediario e fatal.
  */
 
-import { writeFileSync, mkdirSync } from 'node:fs';
+import { writeFileSync, mkdirSync, readdirSync, unlinkSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { conectar, RAIZ, kb } from './_cliente.mjs';
 
 // Ordem de restauracao: uma tabela so aparece depois daquelas de que ela depende, para
@@ -35,6 +42,7 @@ const TABELAS = [
     'contas_pagar',
     'produtos',
     'vendas',
+    'fila_recibos',
     'itens_venda',
     'parcelas_pagar',
     'parcelas_venda',
@@ -84,6 +92,19 @@ function carimbo() {
     return agora.replace(' ', '_').replaceAll(':', '-');
 }
 
+const TAR = 'C:\\Windows\\System32\\tar.exe';
+const MANTER = 3;
+const nome = (caminho) => caminho.split(/[\\/]/).pop();
+
+/** Le o json de dentro do zip e confere a contagem de cada tabela. Lanca se nao bater. */
+function conferirZip(zip, jsonDentro, contagem) {
+    const texto = execFileSync(TAR, ['-x', '-O', '-f', zip, jsonDentro], { maxBuffer: 1024 * 1024 * 1024 }).toString('utf8');
+    const lido = JSON.parse(texto);
+    for (const [t, n] of Object.entries(contagem)) {
+        if (lido.dados?.[t]?.length !== n) throw new Error(`${t}: ${n} linhas no banco, ${lido.dados?.[t]?.length} no zip`);
+    }
+}
+
 const main = async () => {
     const supabase = conectar();
 
@@ -115,9 +136,27 @@ const main = async () => {
     );
 
     writeFileSync(arquivo, conteudo, 'utf8');
+    const zip = arquivo.replace(/\.json$/, '.zip');
+    try {
+        // tar.exe do Windows grava .zip de verdade (-a escolhe o formato pela extensao).
+        execFileSync(TAR, ['-a', '-c', '-f', zip, '-C', pasta, nome(arquivo)]);
+        conferirZip(zip, nome(arquivo), contagem);
+    } catch (e) {
+        if (existsSync(zip)) unlinkSync(zip);
+        throw new Error(`zip nao conferiu (${e.message}). Os backups antigos ficaram intactos.`);
+    } finally {
+        unlinkSync(arquivo);
+    }
+
+    // So depois do novo conferido: ficam os 3 mais novos (o nome tem a data, entao a
+    // ordem alfabetica e a ordem do tempo). Vale tambem para o .json antigo da pasta.
+    const backups = readdirSync(pasta).filter((f) => /^backup_.*\.(zip|json)$/.test(f)).sort();
+    const saem = backups.slice(0, Math.max(0, backups.length - MANTER));
+    for (const f of saem) unlinkSync(join(pasta, f));
 
     const total = Object.values(contagem).reduce((a, b) => a + b, 0);
-    console.log(`\n${total} linhas em ${arquivo} (${kb(Buffer.byteLength(conteudo))})`);
+    console.log(`\n${total} linhas em ${zip} (json de ${kb(Buffer.byteLength(conteudo))}), conferido.`);
+    console.log(saem.length ? `Sairam os mais antigos: ${saem.join(', ')}.` : 'Nenhum backup antigo saiu.');
     console.log('\nEste arquivo contem CPF e telefone de clientes. backups/ esta no');
     console.log('.gitignore de proposito — nao versione e nao mande por e-mail.');
 };
