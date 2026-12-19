@@ -233,7 +233,7 @@ const Sales: React.FC = () => {
                 notify.warning('Número de parcelas inválido.');
                 return;
             }
-            if (downPayment < 0 || downPayment > total) {
+            if (downPayment < 0 || downPayment > finalTotal) {
                 notify.warning('Entrada inválida', { description: 'Não pode ser negativa ou maior que o total.' });
                 return;
             }
@@ -306,7 +306,7 @@ const Sales: React.FC = () => {
                 }
 
                 // Criar parcelas do saldo restante com split sem perda de centavos
-                const saldoParcelar = roundMoney(total - entrada);
+                const saldoParcelar = roundMoney(finalTotal - entrada);
                 const valores = splitInstallments(saldoParcelar, installments);
 
                 const dataBase = new Date();
@@ -798,12 +798,12 @@ const Sales: React.FC = () => {
                                         <input
                                             type="number"
                                             min="0"
-                                            max={calculateTotal()}
+                                            max={calculateFinalTotal()}
                                             step="0.01"
                                             value={downPayment}
                                             onChange={(e) => {
                                                 const value = parseFloat(e.target.value) || 0;
-                                                if (value <= calculateTotal()) {
+                                                if (value <= calculateFinalTotal()) {
                                                     setDownPayment(value);
                                                 }
                                             }}
@@ -817,7 +817,7 @@ const Sales: React.FC = () => {
                                             <button
                                                 key={percent}
                                                 type="button"
-                                                onClick={() => setDownPayment((calculateTotal() * percent) / 100)}
+                                                onClick={() => setDownPayment((calculateFinalTotal() * percent) / 100)}
                                                 className="px-2 py-1 text-xs bg-gray-100 hover:bg-gray-200 rounded-md transition-colors"
                                             >
                                                 {percent}%
@@ -833,11 +833,11 @@ const Sales: React.FC = () => {
                                             </div>
                                             <div className="flex justify-between text-gray-600">
                                                 <span>Saldo a parcelar:</span>
-                                                <span className="font-semibold text-pink-600">{formatCurrency((calculateTotal() - downPayment))}</span>
+                                                <span className="font-semibold text-pink-600">{formatCurrency((calculateFinalTotal() - downPayment))}</span>
                                             </div>
                                         </div>
                                     )}
-                                    {downPayment > calculateTotal() && (
+                                    {downPayment > calculateFinalTotal() && (
                                         <p className="text-xs text-red-600 mt-1">⚠️ Entrada não pode ser maior que o total</p>
                                     )}
                                 </div>
@@ -851,7 +851,7 @@ const Sales: React.FC = () => {
                                         className="w-full px-4 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-pink-500"
                                     >
                                         {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map((num) => {
-                                            const saldoParcelar = calculateTotal() - downPayment;
+                                            const saldoParcelar = calculateFinalTotal() - downPayment;
                                             const valorParcela = saldoParcelar / num;
                                             return (
                                                 <option key={num} value={num}>
