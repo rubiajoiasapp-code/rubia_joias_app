@@ -39,13 +39,12 @@ export function cnpjValido(valor: string): boolean {
 /**
  * Bloco da legenda do WhatsApp. Mensagem comum de WhatsApp não aceita botão,
  * então o "botão" é o link para a página /pix (src/pages/Pix.tsx), onde um
- * toque copia a chave. A chave também vai SOZINHA na última linha, para quem
- * não quiser abrir o link.
+ * toque copia a chave. Só uma linha chamativa e o link (pedido dele, 19/12):
+ * a chave por extenso já aparece na imagem do recibo.
  *
  * `origem` é o endereço do site (window.location.origin no app), para o link
  * apontar sempre para onde o app está publicado.
  */
 export function textoPixParaLegenda(origem: string): string {
-    return `Para pagar pelo PIX, toque no link e depois em "Copiar chave PIX":\n${origem.replace(/\/+$/, '')}/pix\n\n`
-        + `Chave ${PIX_TIPO} (${PIX_TITULAR}):\n${PIX_CHAVE}`;
+    return `💳 *Pague no PIX com 1 toque* 👇\n${origem.replace(/\/+$/, '')}/pix`;
 }

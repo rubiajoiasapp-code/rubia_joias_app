@@ -6,18 +6,15 @@ describe('chave PIX da loja', () => {
         expect(cnpjValido(PIX_CHAVE)).toBe(true);
     });
 
-    it('a forma do recibo e a da legenda são o mesmo número', () => {
+    it('a forma do recibo e a copiada pela página são o mesmo número', () => {
         expect(PIX_CHAVE_FORMATADA).toBe('70.122.337/0001-57');
         expect(PIX_CHAVE_FORMATADA.replace(/\D/g, '')).toBe(PIX_CHAVE);
     });
 
-    it('a legenda termina com a chave sozinha na linha, só dígitos', () => {
-        const linhas = textoPixParaLegenda('https://loja.exemplo').split('\n');
-        expect(linhas[linhas.length - 1]).toBe(PIX_CHAVE);
-    });
-
-    it('a legenda leva o link da página /pix, sem barra dobrada', () => {
-        expect(textoPixParaLegenda('https://loja.exemplo/')).toContain('\nhttps://loja.exemplo/pix\n');
+    it('a legenda é curta e termina no link da página /pix, sem barra dobrada', () => {
+        const linhas = textoPixParaLegenda('https://loja.exemplo/').split('\n');
+        expect(linhas).toHaveLength(2);
+        expect(linhas[1]).toBe('https://loja.exemplo/pix');
     });
 });
 

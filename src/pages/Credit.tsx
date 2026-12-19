@@ -633,8 +633,8 @@ const Credit: React.FC = () => {
         // formatCurrency em vez de toFixed(2): este texto vai para a cliente, e
         // `toFixed` escreve "R$ 200.00" com ponto — em português o separador é vírgula.
         // "Obrigada" no feminino: quem manda a mensagem é a dona da loja.
-        // Com saldo em aberto, a chave PIX vai no fim, sozinha na linha, para a
-        // cliente copiar (a imagem mostra a chave, mas não deixa copiar).
+        // Com saldo em aberto, vai no fim o link da página /pix, onde a
+        // cliente copia a chave com 1 toque (a imagem não deixa copiar).
         const textoPadrao = `Olá ${sale.cliente.nome}! Segue o resumo da sua compra de ${formatCurrency(sale.valor_total)}. — Obrigada, Deus abençoe!`
             + (sale.totalPendente > 0.009 ? `\n\n${textoPixParaLegenda(window.location.origin)}` : '');
 

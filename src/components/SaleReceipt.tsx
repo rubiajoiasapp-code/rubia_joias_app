@@ -508,8 +508,8 @@ const SaleReceipt: React.FC<SaleReceiptProps> = ({ sale }) => {
                 </div>
 
                 {/* PIX: só quando ainda há o que pagar — num recibo quitado, "pague
-                    pelo PIX" confundiria. A legenda do WhatsApp leva a mesma chave
-                    em dígitos, para a cliente copiar (ver src/lib/pix.ts). */}
+                    pelo PIX" confundiria. A legenda do WhatsApp leva o link da
+                    página /pix, que copia a chave (ver src/lib/pix.ts). */}
                 {sale.totalPendente > 0.009 && (
                     <div style={{
                         marginBottom: '20px',
