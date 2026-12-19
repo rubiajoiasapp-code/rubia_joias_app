@@ -16,6 +16,7 @@ import ExpirationDates from './pages/ExpirationDates';
 import Catalog from './pages/Catalog';
 import Historico from './pages/Historico';
 import Assistente from './pages/Assistente';
+import Pix from './pages/Pix';
 
 // Desabilita autenticação apenas em desenvolvimento local e se a variável
 // VITE_DISABLE_AUTH=true estiver presente — nunca em produção.
@@ -33,6 +34,7 @@ function App() {
           <Route path="/login" element={<Login />} />
           <Route path="/reset-password" element={<Login />} />
           <Route path="/catalogo" element={<Catalog />} />
+          <Route path="/pix" element={<Pix />} />
 
           {/* Protected Routes */}
           <Route

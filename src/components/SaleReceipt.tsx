@@ -1,5 +1,6 @@
 import React from 'react';
 import { notasParaCliente, formatCurrency } from '../lib/format';
+import { PIX_CHAVE_FORMATADA, PIX_TIPO, PIX_TITULAR } from '../lib/pix';
 
 interface Installment {
     id: string;
@@ -505,6 +506,33 @@ const SaleReceipt: React.FC<SaleReceiptProps> = ({ sale }) => {
                         </div>
                     </div>
                 </div>
+
+                {/* PIX: só quando ainda há o que pagar — num recibo quitado, "pague
+                    pelo PIX" confundiria. A legenda do WhatsApp leva a mesma chave
+                    em dígitos, para a cliente copiar (ver src/lib/pix.ts). */}
+                {sale.totalPendente > 0.009 && (
+                    <div style={{
+                        marginBottom: '20px',
+                        padding: '16px 20px',
+                        borderRadius: '10px',
+                        border: `2px dashed ${COLORS.primary}`,
+                        backgroundColor: COLORS.primaryLight,
+                        textAlign: 'center'
+                    }}>
+                        <div style={{ fontSize: '10px', color: COLORS.primaryDark, fontWeight: 700, letterSpacing: '0.8px', textTransform: 'uppercase', marginBottom: '6px' }}>
+                            Pague pelo PIX · Chave {PIX_TIPO}
+                        </div>
+                        <div style={{ fontSize: '24px', fontWeight: 'bold', color: COLORS.primaryDark, letterSpacing: '1px', lineHeight: 1.1 }}>
+                            {PIX_CHAVE_FORMATADA}
+                        </div>
+                        <div style={{ fontSize: '12px', color: COLORS.text, marginTop: '6px', fontWeight: 600 }}>
+                            {PIX_TITULAR}
+                        </div>
+                        <div style={{ fontSize: '10px', color: COLORS.textMuted, marginTop: '4px' }}>
+                            Para copiar a chave, toque no link da mensagem abaixo desta imagem.
+                        </div>
+                    </div>
+                )}
 
                 {/* Rodapé */}
                 <div style={{

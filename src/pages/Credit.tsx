@@ -13,6 +13,7 @@ import {
 import { cacheGet, cacheSet, cacheInvalidate } from '../lib/cache';
 import { notify } from '../lib/notify';
 import { lerTudo } from '../lib/lerTudo';
+import { textoPixParaLegenda } from '../lib/pix';
 
 interface Sale {
     id: string;
@@ -632,7 +633,10 @@ const Credit: React.FC = () => {
         // formatCurrency em vez de toFixed(2): este texto vai para a cliente, e
         // `toFixed` escreve "R$ 200.00" com ponto — em português o separador é vírgula.
         // "Obrigada" no feminino: quem manda a mensagem é a dona da loja.
-        const textoPadrao = `Olá ${sale.cliente.nome}! Segue o resumo da sua compra de ${formatCurrency(sale.valor_total)}. — Obrigada, Deus abençoe!`;
+        // Com saldo em aberto, a chave PIX vai no fim, sozinha na linha, para a
+        // cliente copiar (a imagem mostra a chave, mas não deixa copiar).
+        const textoPadrao = `Olá ${sale.cliente.nome}! Segue o resumo da sua compra de ${formatCurrency(sale.valor_total)}. — Obrigada, Deus abençoe!`
+            + (sale.totalPendente > 0.009 ? `\n\n${textoPixParaLegenda(window.location.origin)}` : '');
 
         try {
             // ============== RAMO A: share nativo de arquivos (celular) ==============
