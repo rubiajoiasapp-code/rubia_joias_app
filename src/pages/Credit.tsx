@@ -3,8 +3,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { supabase } from '../lib/supabase';
 import { mensagemDeErro } from '../lib/erro';
 import { Calendar, DollarSign, User, Check, X, Edit2, ChevronDown, ChevronUp, AlertCircle, Trash2, Download, MessageCircle, RefreshCw, Loader2, Search, Banknote } from 'lucide-react';
-import html2canvas from 'html2canvas';
-import { toBlob } from 'html-to-image';
+import { capturarRecibo, esperarMontar } from '../lib/capturaRecibo';
 import SaleReceipt from '../components/SaleReceipt';
 import {
     todayLocalISO, splitInstallments, roundMoney, normalizePhone, formatCurrency,
@@ -13,7 +12,7 @@ import {
 import { cacheGet, cacheSet, cacheInvalidate } from '../lib/cache';
 import { notify } from '../lib/notify';
 import { lerTudo } from '../lib/lerTudo';
-import { textoPixParaLegenda } from '../lib/pix';
+import { legendaRecibo } from '../lib/recibo';
 
 interface Sale {
     id: string;
@@ -478,80 +477,13 @@ const Credit: React.FC = () => {
         }
     };
 
-    // Captura o recibo como PNG. Renderiza o <SaleReceipt> sob demanda,
-    // aguarda 2 frames para garantir que está no DOM, captura, e desmonta.
-    // Motor primário: html-to-image, que serializa SÓ o nó do recibo — o
-    // html2canvas clonava o documento inteiro (190 cards) e congelava a página.
+    // Captura o recibo como PNG: monta o <SaleReceipt> sob demanda, espera 2 frames,
+    // captura (src/lib/capturaRecibo.ts) e desmonta.
     const captureReceipt = async (sale: SaleWithInstallments): Promise<Blob> => {
         setCapturingSale(sale);
-        // Espera o React montar o componente
-        await new Promise<void>((resolve) => {
-            requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
-        });
+        await esperarMontar();
         try {
-            const el = document.getElementById(`receipt-${sale.id}`);
-            if (!el) {
-                throw new Error('Elemento do recibo não foi montado a tempo.');
-            }
-
-            // Garante que o logo terminou de carregar/decodificar (barato; cacheado).
-            await Promise.all(
-                Array.from(el.querySelectorAll('img')).map((img) =>
-                    img.complete ? Promise.resolve() : img.decode().catch(() => undefined)
-                )
-            );
-
-            try {
-                const fastBlob = await toBlob(el, {
-                    pixelRatio: 2,
-                    backgroundColor: '#ffffff',
-                    skipFonts: true, // recibo usa só fontes de sistema
-                    // Aplicado ao CLONE: neutraliza o position:absolute/left:-9999px
-                    // do nó vivo para o clone não sair do viewBox do SVG.
-                    style: {
-                        position: 'static',
-                        left: '0',
-                        top: '0',
-                        boxShadow: 'none',
-                    },
-                });
-                if (fastBlob) return fastBlob; // toBlob pode resolver null — trata como falha
-                console.warn('html-to-image retornou null; usando html2canvas.');
-            } catch (err) {
-                console.warn('html-to-image falhou; usando html2canvas:', err);
-            }
-
-            const canvas = await html2canvas(el, {
-                backgroundColor: '#ffffff',
-                scale: 2,
-                logging: false,
-                useCORS: true,
-                allowTaint: true,
-                ignoreElements: (node) => {
-                    if (node.tagName === 'IMG') {
-                        const img = node as HTMLImageElement;
-                        if (!img.complete || img.naturalHeight === 0) return true;
-                    }
-                    return false;
-                },
-                onclone: (doc) => {
-                    // No clone, tira o recibo do position:absolute left:-9999px
-                    // para que html2canvas consiga medir os elementos corretamente.
-                    const clone = doc.getElementById(`receipt-${sale.id}`);
-                    if (clone) {
-                        clone.style.position = 'static';
-                        clone.style.left = '0';
-                        clone.style.top = '0';
-                    }
-                }
-            });
-            const blob = await new Promise<Blob | null>((r) => {
-                canvas.toBlob((b) => r(b), 'image/png');
-            });
-            if (!blob) {
-                throw new Error('Falha ao converter canvas em imagem.');
-            }
-            return blob;
+            return await capturarRecibo(sale.id);
         } finally {
             // Desmonta o recibo assim que termina (mesmo em caso de erro)
             setCapturingSale(null);
@@ -635,8 +567,7 @@ const Credit: React.FC = () => {
         // "Obrigada" no feminino: quem manda a mensagem é a dona da loja.
         // Com saldo em aberto, vai no fim o link da página /pix, onde a
         // cliente copia a chave com 1 toque (a imagem não deixa copiar).
-        const textoPadrao = `Olá ${sale.cliente.nome}! Segue o resumo da sua compra de ${formatCurrency(sale.valor_total)}. — Obrigada, Deus abençoe!`
-            + (sale.totalPendente > 0.009 ? `\n\n${textoPixParaLegenda(window.location.origin)}` : '');
+        const textoPadrao = legendaRecibo(sale.cliente.nome, sale.valor_total, sale.totalPendente, window.location.origin);
 
         try {
             // ============== RAMO A: share nativo de arquivos (celular) ==============

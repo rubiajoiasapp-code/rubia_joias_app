@@ -12,10 +12,14 @@
  *   node scripts/whatsapp-rubia.mjs lembrete            só MOSTRA o texto de hoje; não envia
  *   node scripts/whatsapp-rubia.mjs lembrete --confirmo envia o lembrete para ela mesma
  *        + --para 5573999530173                         envia para outro número (teste)
+ *   node scripts/whatsapp-rubia.mjs servico             fica ligado: envia o recibo de cada venda para a
+ *                                                       cliente (fila_recibos) e o lembrete dos dias úteis às 10:00
  *
  * Travas: sem --confirmo não envia; só envia se o número conectado for o dela; um
  * lembrete por dia para cada destino (envios.csv); no envio agendado, respeita o
- * "ativo" e o "fim de semana" da tela Configurações. Biblioteca: a mesma
+ * "ativo" e o "fim de semana" da tela Configurações. Recibo: só vai o da venda com menos
+ * de 12 horas (o mais velho vira VENCIDO e a Rubia manda pelo botão); cada venda sai uma vez
+ * (venda_id UNIQUE no banco); recibo que ficou no meio do envio vira DUVIDA, nunca reenvia. Biblioteca: a mesma
  * whatsapp-web.js do Carapiplus (só lê de lá).
  */
 
@@ -29,7 +33,7 @@ import { montarLembrete } from '../src/lib/lembrete.ts';
 
 const BIBLIOTECA = 'C:\\Users\\CARAPITANGA\\Documents\\projects\\CARAPIPLUS\\whatsapp-servico\\node_modules\\';
 const exigir = createRequire(BIBLIOTECA);
-const { Client, LocalAuth } = exigir('whatsapp-web.js');
+const { Client, LocalAuth, MessageMedia } = exigir('whatsapp-web.js');
 const QRCode = exigir('qrcode');
 
 const NUMERO_RUBIA = '5573999626212';
@@ -190,7 +194,8 @@ function registrar(hoje, destino, situacao, detalhe) {
     appendFileSync(ARQ_ENVIOS, `${hoje};${destino};${situacao};${agora()};${String(detalhe).replace(/[;\r\n]/g, ' ')}\n`, 'utf8');
 }
 
-async function lembrete() {
+// externo: conexão já aberta pelo `servico` (que já tem a trava). Sem ele, abre e fecha a própria.
+async function lembrete(externo) {
     const hoje = hojeISO();
     const destino = (valorDe('--para') || NUMERO_RUBIA).replace(/\D/g, '');
     const agendado = !valorDe('--para');
@@ -207,14 +212,14 @@ async function lembrete() {
     if (!texto) { console.log('Nada vence hoje e ninguém está em atraso. Nada enviado.'); return; }
 
     console.log(`--- Lembrete de hoje (para ${mascarar(destino)}) ---\n${texto}\n---`);
-    if (!confirmado) { console.log('Só mostrei o texto. Para enviar, repita com --confirmo.'); return; }
+    if (!confirmado && !externo) { console.log('Só mostrei o texto. Para enviar, repita com --confirmo.'); return; }
     // --conferir: entra mesmo com registro de hoje, só para olhar a conversa (nunca envia se o lembrete já estiver lá).
     if (jaEnviouHoje(destino, hoje) && !args.includes('--conferir') && !args.includes('--refazer')) { console.log(`Já saiu um lembrete hoje para ${mascarar(destino)} (envios.csv). Não envio de novo.`); return; }
 
-    pegarTrava();
-    const client = criarCliente();
+    if (!externo) pegarTrava();
+    const client = externo ?? criarCliente();
     try {
-        await conectarWhatsApp(client, { podeParear: false, prazoMs: PRAZO_CONEXAO_MS });
+        if (!externo) await conectarWhatsApp(client, { podeParear: false, prazoMs: PRAZO_CONEXAO_MS });
         const conectado = numeroConectado(client);
         if (!ehDaRubia(conectado)) throw new Error(`O WhatsApp conectado é ${mascarar(conectado)}, não o da Rubia. Nada enviado.`);
 
@@ -279,6 +284,97 @@ async function lembrete() {
         console.log(situacao === 'ENVIADO'
             ? `ENVIADO para ${mascarar(destino)} às ${agora()} (tique ${ack}).`
             : `DÚVIDA: a mensagem saiu do robô, mas o WhatsApp não confirmou em 2 minutos. Confira o celular antes de repetir.`);
+    } finally {
+        if (!externo) {
+            await fechar(client);
+            liberarTrava();
+        }
+    }
+}
+
+// --- Recibo automático (fila_recibos) ---
+const PRAZO_RECIBO_H = 12;          // decisão dele (1B): recibo de venda mais velha não sai sozinho
+const INTERVALO_FILA_MS = 20 * 1000;
+const HORA_LEMBRETE = 10;           // dias úteis; o lembrete() confere o "fim de semana" e o "ativo"
+
+async function marcar(db, id, situacao, detalhe) {
+    const { error } = await db.from('fila_recibos')
+        .update({ situacao, detalhe, ...(situacao === 'ENVIADO' ? { enviado_em: new Date().toISOString() } : {}) })
+        .eq('id', id);
+    if (error) console.log(`${agora()} · não consegui marcar ${situacao} no recibo ${id.slice(0, 8)}: ${error.message}`);
+}
+
+async function enviarRecibo(client, db, r) {
+    const { data: arquivo, error: eArq } = await db.storage.from('recibos').download(r.imagem);
+    if (eArq || !arquivo) return marcar(db, r.id, 'FALHOU', `imagem não baixou: ${eArq?.message ?? 'vazia'}`);
+    const wid = await client.getNumberId(r.telefone);
+    if (!wid) return marcar(db, r.id, 'FALHOU', 'este número não tem WhatsApp');
+
+    const midia = new MessageMedia('image/png', Buffer.from(await arquivo.arrayBuffer()).toString('base64'), 'recibo.png');
+    const desde = Math.floor(Date.now() / 1000) - 5;
+    await client.sendMessage(wid._serialized, midia, { caption: r.legenda, sendSeen: false, linkPreview: false, waitUntilMsgSent: true })
+        .catch((e) => console.log(`${agora()} · aviso do envio: ${e.message}`));
+    // Confirma pela conversa, igual ao lembrete: tique do servidor (ack >= 1) em até 2 minutos.
+    let ack = -1;
+    for (let i = 0; i < 60 && ack < 1; i++) {
+        await esperar(2000);
+        ack = await client.pupPage.evaluate((c, t0) => {
+            const m = window.require('WAWebCollections').Msg.getModelsArray()
+                .filter((x) => x.id?.fromMe && x.id.remote?._serialized === c && (x.t || 0) >= t0 && x.type === 'image');
+            return m.length ? Math.max(...m.map((x) => x.ack ?? 0)) : -1;
+        }, wid._serialized, desde).catch(() => -1);
+    }
+    await marcar(db, r.id, ack >= 1 ? 'ENVIADO' : 'DUVIDA', `tique ${ack}`);
+    console.log(`${agora()} · recibo ${ack >= 1 ? 'ENVIADO' : 'em DÚVIDA'} para ${mascarar(r.telefone)} (tique ${ack}).`);
+}
+
+async function processarFila(client, db) {
+    const limite = new Date(Date.now() - PRAZO_RECIBO_H * 3600 * 1000).toISOString();
+    const { data: vencidos } = await db.from('fila_recibos')
+        .update({ situacao: 'VENCIDO', detalhe: `mais de ${PRAZO_RECIBO_H} horas na fila` })
+        .eq('situacao', 'PENDENTE').lt('criado_em', limite).select('id');
+    if (vencidos?.length) console.log(`${agora()} · ${vencidos.length} recibo(s) VENCIDO(s): a Rubia envia pelo Crediário.`);
+
+    const { data: fila, error } = await db.from('fila_recibos')
+        .select('id, telefone, imagem, legenda').eq('situacao', 'PENDENTE').order('criado_em').limit(5);
+    if (error) throw new Error(`Falha ao ler a fila: ${error.message}`);
+    for (const r of fila) {
+        // Pega o recibo só se ainda estiver PENDENTE: nunca dois envios do mesmo.
+        const { data: meu } = await db.from('fila_recibos').update({ situacao: 'ENVIANDO' })
+            .eq('id', r.id).eq('situacao', 'PENDENTE').select('id');
+        if (!meu?.length) continue;
+        try { await enviarRecibo(client, db, r); }
+        catch (e) { await marcar(db, r.id, 'DUVIDA', `erro no envio: ${e.message}`); console.log(`${agora()} · erro no recibo: ${e.message}`); }
+    }
+}
+
+// Fica ligado. Se o WhatsApp cair, sai com erro e a tarefa do Windows reinicia o robô.
+async function servico() {
+    pegarTrava();
+    const db = conectarBanco();
+    // Recibo que ficou no meio do envio (robô caiu): pode ter saído. Vira DÚVIDA, nunca reenvia sozinho.
+    const { data: presos } = await db.from('fila_recibos')
+        .update({ situacao: 'DUVIDA', detalhe: 'o robô parou no meio do envio' }).eq('situacao', 'ENVIANDO').select('id');
+    if (presos?.length) console.log(`${agora()} · ${presos.length} recibo(s) ficaram no meio do envio: marcados como DÚVIDA.`);
+
+    const client = criarCliente();
+    let caiu = null;
+    try {
+        await conectarWhatsApp(client, { podeParear: false, prazoMs: PRAZO_CONEXAO_MS });
+        if (!ehDaRubia(numeroConectado(client))) throw new Error(`O WhatsApp conectado é ${mascarar(numeroConectado(client))}, não o da Rubia.`);
+        client.on('disconnected', (motivo) => { caiu = motivo || 'desconectado'; });
+        console.log(`${agora()} · robô da Rubia ligado. Olho a fila de recibos a cada ${INTERVALO_FILA_MS / 1000} s.`);
+        let lembreteDe = '';
+        while (!caiu) {
+            try { await processarFila(client, db); } catch (e) { console.log(`${agora()} · ${e.message}`); }
+            const h = new Date().getHours();
+            if (h >= HORA_LEMBRETE && h < 20 && lembreteDe !== hojeISO()) {
+                lembreteDe = hojeISO();
+                try { await lembrete(client); } catch (e) { console.log(`${agora()} · lembrete: ${e.message}`); }
+            }
+            await esperar(INTERVALO_FILA_MS);
+        }
+        throw new Error(`O WhatsApp desconectou (${caiu}).`);
     } finally {
         await fechar(client);
         liberarTrava();
@@ -353,9 +449,9 @@ async function mensagens() {
     }
 }
 
-const comandos = { parear, status, lembrete, mensagens };
+const comandos = { parear, status, lembrete, mensagens, servico };
 if (!comandos[comando]) {
-    console.log('Comandos: parear [--codigo] | status | lembrete [--confirmo] [--para <número>]');
+    console.log('Comandos: parear [--codigo] | status | lembrete [--confirmo] [--para <número>] | mensagens --para <número> | servico');
     process.exit(1);
 }
 try {

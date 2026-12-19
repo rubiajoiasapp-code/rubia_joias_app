@@ -3,7 +3,10 @@ import { supabase } from '../lib/supabase';
 import { mensagemDeErro } from '../lib/erro';
 import { ShoppingCart, Search, QrCode, Package as PackageIcon, Trash2, CreditCard, Camera, X, ArrowDown } from 'lucide-react';
 import { Scanner, type IDetectedBarcode } from '@yudiel/react-qr-scanner';
-import { nowLocalISO, todayLocalISO, splitInstallments, roundMoney, formatCurrency } from '../lib/format';
+import { nowLocalISO, todayLocalISO, splitInstallments, roundMoney, formatCurrency, formatPhone } from '../lib/format';
+import SaleReceipt from '../components/SaleReceipt';
+import { capturarRecibo, esperarMontar } from '../lib/capturaRecibo';
+import { legendaRecibo, telefoneParaRecibo } from '../lib/recibo';
 import type { ClientTier } from '../lib/clientTier';
 import { TIER_INFO, fetchClientTierMap } from '../lib/clientTier';
 import { notify } from '../lib/notify';
@@ -21,7 +24,11 @@ interface Product {
 interface Client {
     id: string;
     nome: string;
+    telefone: string | null;
 }
+
+type ReciboVenda = React.ComponentProps<typeof SaleReceipt>['sale'];
+type ParcelaCriada = ReciboVenda['parcelas'][number];
 
 interface CartItem extends Product {
     quantity: number;
@@ -46,6 +53,10 @@ const Sales: React.FC = () => {
     const processingRef = useRef(false);
     const mountedRef = useRef(true);
     const [showMobileCart, setShowMobileCart] = useState(false);
+    // Cliente sem WhatsApp no cadastro: a Rubia digita aqui; grava no cadastro ao fechar a venda.
+    const [telefoneNovo, setTelefoneNovo] = useState('');
+    // Recibo montado fora da tela só durante a captura do recibo automático.
+    const [reciboAuto, setReciboAuto] = useState<ReciboVenda | null>(null);
 
     useEffect(() => {
         mountedRef.current = true;
@@ -78,7 +89,7 @@ const Sales: React.FC = () => {
     const fetchClients = async () => {
         try {
             const [clientsRes, tiers] = await Promise.all([
-                supabase.from('clientes').select('id, nome').order('nome'),
+                supabase.from('clientes').select('id, nome, telefone').order('nome'),
                 fetchClientTierMap(),
             ]);
 
@@ -200,6 +211,19 @@ const Sales: React.FC = () => {
             return;
         }
 
+        // Recibo automático: precisa do WhatsApp da cliente.
+        const cliente = clients.find(c => c.id === selectedClient);
+        const telefoneCadastro = telefoneParaRecibo(cliente?.telefone || '');
+        const telefoneDigitado = telefoneNovo.trim() ? telefoneParaRecibo(telefoneNovo) : null;
+        if (!telefoneCadastro && telefoneNovo.trim() && !telefoneDigitado) {
+            notify.warning('WhatsApp da cliente incompleto', { description: 'Digite com DDD, por exemplo (73) 99962-6212.' });
+            return;
+        }
+        const telefoneRecibo = telefoneCadastro || telefoneDigitado;
+        if (!telefoneRecibo && !window.confirm('Esta cliente não tem WhatsApp no cadastro.\n\nFechar a venda SEM enviar o recibo?')) {
+            return;
+        }
+
         const total = roundMoney(calculateTotal());
         const finalTotal = roundMoney(calculateFinalTotal());
         const discountAmount = roundMoney(total - finalTotal);
@@ -252,6 +276,7 @@ const Sales: React.FC = () => {
             // 3. SEMPRE criar parcelas para rastreabilidade no crediário
             const hojeISO = todayLocalISO();
             const agoraISO = nowLocalISO();
+            let parcelasCriadas: ParcelaCriada[] = [];
 
             if (paymentMethod === 'FIADO') {
                 // Venda parcelada - múltiplas parcelas não pagas
@@ -301,9 +326,11 @@ const Sales: React.FC = () => {
                     });
                 }
 
-                const { error: parcelasError } = await supabase
+                const { data: criadas, error: parcelasError } = await supabase
                     .from('parcelas_venda')
-                    .insert(parcelas);
+                    .insert(parcelas)
+                    .select();
+                parcelasCriadas = criadas || [];
 
                 if (parcelasError) {
                     console.error('Erro ao criar parcelas:', parcelasError);
@@ -316,7 +343,7 @@ const Sales: React.FC = () => {
                         paymentMethod === 'DINHEIRO' ? 'Dinheiro' :
                             paymentMethod;
 
-                const { error: parcelasError } = await supabase
+                const { data: criadas, error: parcelasError } = await supabase
                     .from('parcelas_venda')
                     .insert([{
                         venda_id: saleData.id,
@@ -326,7 +353,9 @@ const Sales: React.FC = () => {
                         data_pagamento: hojeISO,
                         pago: true,
                         observacoes: `Pagamento à vista - ${metodoPagamento}`
-                    }]);
+                    }])
+                    .select();
+                parcelasCriadas = criadas || [];
 
                 if (parcelasError) {
                     console.error('Erro ao criar registro no crediário:', parcelasError);
@@ -366,9 +395,39 @@ const Sales: React.FC = () => {
                 notify.success('Venda finalizada com sucesso!');
             }
 
+            // 5. Recibo automático. Falha aqui nunca desfaz a venda: só avisa.
+            if (telefoneDigitado && cliente) {
+                const { error: telError } = await supabase
+                    .from('clientes')
+                    .update({ telefone: formatPhone(telefoneDigitado) })
+                    .eq('id', cliente.id);
+                if (telError) console.error('Erro ao gravar telefone da cliente:', telError);
+                else setClients(cs => cs.map(c => c.id === cliente.id ? { ...c, telefone: formatPhone(telefoneDigitado) } : c));
+            }
+            if (telefoneRecibo && cliente) {
+                await enfileirarRecibo({
+                    id: saleData.id,
+                    cliente_id: cliente.id,
+                    data_venda: saleData.data_venda,
+                    valor_total: finalTotal,
+                    forma_pagamento: paymentMethod,
+                    cliente: { nome: cliente.nome },
+                    parcelas: parcelasCriadas,
+                    itens: cart.map(item => ({
+                        id: item.id,
+                        quantidade: item.quantity,
+                        valor_unitario: item.valor_venda,
+                        produto: { descricao: item.descricao, categoria: item.categoria, codigo: item.codigo },
+                    })),
+                    totalPago: roundMoney(parcelasCriadas.reduce((s, p) => s + Number(p.valor_pago ?? 0), 0)),
+                    totalPendente: roundMoney(parcelasCriadas.reduce((s, p) => s + Number(p.saldo_devedor ?? 0), 0)),
+                }, telefoneRecibo);
+            }
+
             // Limpar carrinho e recarregar produtos
             setCart([]);
             setSelectedClient('');
+            setTelefoneNovo('');
             setPaymentMethod('PIX');
             setInstallments(1);
             setDownPayment(0);
@@ -383,8 +442,44 @@ const Sales: React.FC = () => {
         }
     };
 
+    // Monta o recibo fora da tela, tira o PNG, guarda no bucket privado `recibos` e põe na
+    // fila. O robô no PC da loja (scripts/whatsapp-rubia.mjs servico) envia do WhatsApp da Rubia.
+    const enfileirarRecibo = async (venda: ReciboVenda, telefone: string) => {
+        if (localStorage.getItem('demoMode') === 'true') return; // modo demonstração não envia nada
+        try {
+            setReciboAuto(venda);
+            await esperarMontar();
+            const imagem = await capturarRecibo(venda.id);
+            const caminho = `${venda.id}.png`;
+            const { error: upError } = await supabase.storage
+                .from('recibos')
+                .upload(caminho, imagem, { contentType: 'image/png', upsert: false });
+            if (upError) throw upError;
+            const { error: filaError } = await supabase.from('fila_recibos').insert([{
+                venda_id: venda.id,
+                telefone: `55${telefone}`,
+                imagem: caminho,
+                legenda: legendaRecibo(venda.cliente.nome, venda.valor_total, venda.totalPendente, window.location.origin),
+            }]);
+            if (filaError) throw filaError;
+            notify.success('Recibo na fila do WhatsApp', { description: `Vai para ${formatPhone(telefone)} em até 1 minuto.` });
+        } catch (error: unknown) {
+            console.error('Erro ao pôr o recibo na fila:', error);
+            notify.warning('A venda foi salva, mas o recibo não saiu sozinho', {
+                description: 'Envie pelo Crediário, no botão do WhatsApp.',
+                duration: 10000,
+            });
+        } finally {
+            if (mountedRef.current) setReciboAuto(null);
+        }
+    };
+
+    const clienteSelecionada = clients.find(c => c.id === selectedClient);
+    const semWhatsapp = !!clienteSelecionada && !telefoneParaRecibo(clienteSelecionada.telefone || '');
+
     return (
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+            {reciboAuto && <SaleReceipt sale={reciboAuto} />}
             {/* Coluna Principal - Produtos */}
             <div className="lg:col-span-2">
                 <h2 className="text-3xl font-bold text-gray-800 mb-6">Vendas</h2>
@@ -558,7 +653,7 @@ const Sales: React.FC = () => {
                         <label className="block text-sm font-medium text-gray-700 mb-2">Cliente</label>
                         <select
                             value={selectedClient}
-                            onChange={(e) => setSelectedClient(e.target.value)}
+                            onChange={(e) => { setSelectedClient(e.target.value); setTelefoneNovo(''); }}
                             className="w-full px-4 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-pink-500"
                         >
                             <option value="">Selecione o cliente...</option>
@@ -568,6 +663,24 @@ const Sales: React.FC = () => {
                                 </option>
                             ))}
                         </select>
+                        {semWhatsapp && (
+                            <div className="mt-2 p-3 rounded-lg border border-amber-300 bg-amber-50">
+                                <label className="block text-sm font-medium text-amber-900 mb-1">
+                                    WhatsApp da cliente, para o recibo
+                                </label>
+                                <input
+                                    type="tel"
+                                    inputMode="tel"
+                                    placeholder="(73) 99999-9999"
+                                    value={telefoneNovo}
+                                    onChange={(e) => setTelefoneNovo(e.target.value)}
+                                    className="w-full px-3 py-2 border border-amber-300 rounded-md focus:outline-none focus:ring-2 focus:ring-pink-500"
+                                />
+                                <p className="text-xs mt-1 text-amber-800">
+                                    Fica salvo no cadastro. Na próxima venda, o recibo vai sozinho.
+                                </p>
+                            </div>
+                        )}
                         {selectedClient && (() => {
                             const tier: ClientTier = tierMap[selectedClient] || 'NOVO';
                             const info = TIER_INFO[tier];

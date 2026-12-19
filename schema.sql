@@ -239,3 +239,30 @@ CREATE POLICY anon_catalogo_produtos
 
 REVOKE ALL ON public.lista_conferencia_estoque FROM anon;
 REVOKE EXECUTE ON FUNCTION public.gerar_parcelas(UUID, DECIMAL, INTEGER, DATE) FROM anon;
+
+-- Recibo automático pelo WhatsApp (migration_fila_recibos.sql, 19/12/2026).
+-- O app põe a venda na fila; o robô no PC da loja (scripts/whatsapp-rubia.mjs servico) envia.
+-- `authenticated` só insere e lê: quem marca ENVIADO é o robô, com a service_role.
+CREATE TABLE IF NOT EXISTS public.fila_recibos (
+    id          UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    venda_id    UUID NOT NULL UNIQUE REFERENCES public.vendas(id) ON DELETE CASCADE,
+    telefone    TEXT NOT NULL,
+    imagem      TEXT NOT NULL,           -- caminho no bucket privado `recibos`
+    legenda     TEXT NOT NULL,
+    situacao    TEXT NOT NULL DEFAULT 'PENDENTE'
+                CHECK (situacao IN ('PENDENTE', 'ENVIANDO', 'ENVIADO', 'FALHOU', 'DUVIDA', 'VENCIDO')),
+    detalhe     TEXT,
+    criado_em   TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    enviado_em  TIMESTAMPTZ
+);
+CREATE INDEX IF NOT EXISTS fila_recibos_pendentes ON public.fila_recibos (criado_em) WHERE situacao = 'PENDENTE';
+ALTER TABLE public.fila_recibos ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON public.fila_recibos FROM anon;
+DROP POLICY IF EXISTS "fila_recibos_insere" ON public.fila_recibos;
+CREATE POLICY "fila_recibos_insere" ON public.fila_recibos FOR INSERT TO authenticated WITH CHECK (true);
+DROP POLICY IF EXISTS "fila_recibos_le" ON public.fila_recibos;
+CREATE POLICY "fila_recibos_le" ON public.fila_recibos FOR SELECT TO authenticated USING (true);
+INSERT INTO storage.buckets (id, name, public) VALUES ('recibos', 'recibos', false)
+ON CONFLICT (id) DO UPDATE SET public = false;
+DROP POLICY IF EXISTS "recibos_envia" ON storage.objects;
+CREATE POLICY "recibos_envia" ON storage.objects FOR INSERT TO authenticated WITH CHECK (bucket_id = 'recibos');
